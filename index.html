@@ -139,19 +139,88 @@ let dirty=false,R={from:localDate().slice(0,8)+'01',to:localDate()};
 /* ---------- Sincronización con Supabase ---------- */
 const st=v=>JSON.stringify(v,(k,x)=>x&&typeof x==='object'&&!Array.isArray(x)?Object.fromEntries(Object.entries(x).sort()):x);
 let SNAP=new Map(),LOGSNAP=new Map(),chain=Promise.resolve(),USER='';
-const save=()=>{try{logDiff()}catch(e){}chain=chain.then(push).catch(e=>{setStat('⚠ Error al sincronizar');showErr('Error al guardar en la nube: '+(e.message||e))})};
+let RT=null;
+/* ---------- Trabajo sin conexión y sincronización segura ---------- */
+let NET=true,NOSQL=false,NB={},SYNCING=false,LASTSYNC=0,PT=null,RTOK=false;
+const LKS=new Set(),lk=n=>LKS.has(n)?false:(LKS.add(n),true),ul=n=>{LKS.delete(n)};
+const noFn=e=>/PGRST202|Could not find the function|does not exist/i.test(JSON.stringify(e)+String(e&&e.message));
+const isNetErr=e=>navigator.onLine===false||/failed to fetch|networkerror|load failed|network request failed|fetch failed|timeout|tiempo de espera/i.test(String(e&&(e.message||e.details||e)));
+const blankS=()=>({prods:[],clients:[],docs:[],pays:[],ots:[],infs:[],evts:[],compras:[],log:[],ajustes:[],cash:[],open:{},cfg:{}});
+function idb(){return new Promise((res,rej)=>{const r=indexedDB.open('ventas_local',1);r.onupgradeneeded=()=>r.result.createObjectStore('kv');r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)})}
+async function idbGet(k){try{const d=await idb();return await new Promise((res,rej)=>{const t=d.transaction('kv').objectStore('kv').get(k);t.onsuccess=()=>res(t.result);t.onerror=()=>rej(t.error)})}catch(e){return undefined}}
+async function idbSet(k,v){try{const d=await idb();await new Promise((res,rej)=>{const t=d.transaction('kv','readwrite').objectStore('kv').put(v,k);t.onsuccess=()=>res();t.onerror=()=>rej(t.error)})}catch(e){}}
+async function idbDel(k){try{const d=await idb();await new Promise((res,rej)=>{const t=d.transaction('kv','readwrite').objectStore('kv').delete(k);t.onsuccess=()=>res();t.onerror=()=>rej(t.error)})}catch(e){}}
+function persistNow(){if(!USER)return;idbSet('state',{user:USER,S:JSON.parse(JSON.stringify(S)),SNAP:[...SNAP],LOGSNAP:[...LOGSNAP],NB,ts:nowTs()})}
+function persist(){clearTimeout(PT);PT=setTimeout(persistNow,300)}
+const pendingCount=()=>{let n=0;const now=rowsNow();now.forEach((r,k)=>{if(SNAP.get(k)!==st(r.data))n++});SNAP.forEach((s,k)=>{if(!now.has(k))n++});return n};
+function localData(kind,id){if(kind==='cfg')return S.cfg;if(kind==='open')return S.open[id]===undefined?undefined:{v:S.open[id]};const a=S[kind];return a?a.find(x=>x.id===id):undefined}
+async function fetchAll(){let all=[],from=0;for(;;){const r=await sb.from('registros').select('kind,id,data').range(from,from+999);if(r.error)throw r.error;all=all.concat(r.data);if(r.data.length<1000)break;from+=1000}return all}
+function mergeRemote(rows){
+ const local=rowsNow(),rem=new Map(rows.map(r=>[r.kind+'|'+r.id,r])),changed=new Set();
+ local.forEach((r,k)=>{if(SNAP.get(k)!==st(r.data))changed.add(k)});SNAP.forEach((s,k)=>{if(!local.has(k))changed.add(k)});
+ rem.forEach((r,k)=>{if(changed.has(k))return;if(local.has(k)&&SNAP.get(k)===st(r.data))return;applyRow(r.kind,r.id,r.data,false)});
+ [...SNAP.keys()].forEach(k=>{if(!rem.has(k)&&!changed.has(k)){const p=k.split('|');applyRow(p[0],p.slice(1).join('|'),null,true)}})}
+function refreshIfIdle(){if($('#modal').style.display==='flex')dirty=true;else render()}
+async function syncNow(force){
+ if(!sb||!USER||SYNCING||navigator.onLine===false)return;
+ if(!force&&Date.now()-LASTSYNC<8000)return;
+ SYNCING=true;
+ try{const rows=await fetchAll();mergeRemote(rows);await push();NET=true;LASTSYNC=Date.now();ensureRT();reserveNums();setStat();persist();refreshIfIdle()}
+ catch(e){if(isNetErr(e)){NET=false;setStat();refreshIfIdle()}}
+ finally{SYNCING=false}}
+function ensureRT(){
+ if(RTOK||!sb)return;
+ try{if(RT)sb.removeChannel(RT);RT=sb.channel('reg-'+uid()).on('postgres_changes',{event:'*',schema:'public',table:'registros'},onRT).subscribe(status=>{RTOK=status==='SUBSCRIBED';if(RTOK)setStat();else if(status==='CHANNEL_ERROR'||status==='TIMED_OUT'||status==='CLOSED')setStat('⚠ Sin actualización en vivo (se actualiza al volver a la app)')})}
+ catch(e){setStat('⚠ Sin actualización en vivo (recargá la página)')}}
+async function reserveNums(){
+ if(!sb||navigator.onLine===false||NOSQL)return;
+ for(const k of ['V','P','R','D','RC','OT','INF','CP']){
+  const b=NB[k];if(b&&b.end-b.next+1>=5)continue;
+  try{const r=await sb.rpc('reserve_nums',{k,cnt:10});if(r.error){if(noFn(r.error))return;continue}NB[k]={next:+r.data-9,end:+r.data}}catch(e){return}}
+ persist()}
+async function nextNum(k){
+ if(navigator.onLine!==false){
+  try{const r=await sb.rpc('next_num',{k});if(!r.error)return r.data;if(!isNetErr(r.error)){alert('No se pudo numerar el comprobante: '+r.error.message);const x=new Error('numeración');x.noNum=true;throw x}}
+  catch(e){if(!isNetErr(e))throw e}}
+ const b=NB[k];
+ if(b&&b.next<=b.end){const n=b.next++;persistNow();return n}
+ alert('Sin conexión y sin números reservados para este tipo de comprobante. Conectate a internet una vez para poder seguir trabajando sin conexión.');
+ const x=new Error('sin números reservados');x.noNum=true;throw x}
+async function fresh(kind,id){
+ if(!sb||!NET||navigator.onLine===false)return null;
+ try{const r=await Promise.race([sb.from('registros').select('data').eq('kind',kind).eq('id',id).maybeSingle(),new Promise(res=>setTimeout(()=>res(null),4000))]);return r&&r.data?r.data.data:null}catch(e){return null}}
+function offBanner(){
+ if(!USER)return'';
+ const n=pendingCount();
+ if(!NET||navigator.onLine===false)return `<div class="ev" style="border-color:var(--bad)">📴 <span>Trabajando <b>sin conexión</b>. Podés seguir vendiendo y cargando datos: se envían solos cuando vuelva internet.${n?' <b>'+n+' cambio'+(n===1?'':'s')+' pendiente'+(n===1?'':'s')+'.</b>':''}</span></div>`;
+ return n>2?`<div class="ev">🔄 Enviando ${n} cambios…</div>`:''}
+window.addEventListener('online',()=>{setStat();syncNow(true)});
+window.addEventListener('offline',()=>{NET=false;setStat();if(USER)refreshIfIdle()});
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')syncNow()});
+setInterval(()=>{if(USER&&(!NET||pendingCount()>0))syncNow(true)},30000);
+
+
+const save=()=>{try{logDiff()}catch(e){}persist();chain=chain.then(push).catch(e=>{if(isNetErr(e)){NET=false;setStat()}else{setStat('⚠ Error al sincronizar');showErr('Error al guardar en la nube: '+(e.message||e))}})};
 function rowsNow(){const m=new Map();
  ['prods','clients','docs','pays','cash','ots','evts','infs','compras','log','ajustes'].forEach(k=>S[k].forEach(x=>m.set(k+'|'+x.id,{kind:k,id:x.id,data:x})));
  m.set('cfg|main',{kind:'cfg',id:'main',data:S.cfg});
  Object.entries(S.open).forEach(([d,v])=>m.set('open|'+d,{kind:'open',id:d,data:{v}}));
  return m}
 async function push(){
+ if(navigator.onLine===false){NET=false;setStat();return}
  const now=rowsNow(),up=[],del={};
  now.forEach((r,key)=>{const s=st(r.data);if(SNAP.get(key)!==s)up.push({kind:r.kind,id:r.id,data:r.data,updated_at:new Date().toISOString(),_s:s,_k:key})});
  SNAP.forEach((s,key)=>{if(!now.has(key)){const p=key.split('|');(del[p[0]]=del[p[0]]||[]).push(p.slice(1).join('|'))}});
- for(let i=0;i<up.length;i+=200){const b=up.slice(i,i+200),r=await sb.from('registros').upsert(b.map(({_s,_k,...x})=>x));if(r.error)throw r.error;b.forEach(x=>SNAP.set(x._k,x._s))}
+ const prods=up.filter(u=>u.kind==='prods'&&!NOSQL),rest=up.filter(u=>!(u.kind==='prods'&&!NOSQL));
+ for(const u of prods){
+  const old=SNAP.has(u._k)?JSON.parse(SNAP.get(u._k)):null,mine=+u.data.stock||0,dlt=old?mine-(+old.stock||0):0,body=JSON.parse(JSON.stringify(u.data));
+  if(dlt!==0){const a=await sb.rpc('apply_stock',{p_id:u.id,p_delta:dlt});if(a.error){if(noFn(a.error)){NOSQL=true;rest.push(u);continue}throw a.error}}
+  const m=await sb.rpc('merge_prod',{p_id:u.id,p_data:body});if(m.error){if(noFn(m.error)){NOSQL=true;rest.push(u);continue}throw m.error}
+  const sf=+m.data,p=S.prods.find(x=>x.id===u.id);if(p)p.stock=sf+((+p.stock||0)-mine);
+  SNAP.set(u._k,st({...body,stock:sf}))}
+ for(let i=0;i<rest.length;i+=200){const b=rest.slice(i,i+200),r=await sb.from('registros').upsert(b.map(({_s,_k,...x})=>x));if(r.error)throw r.error;b.forEach(x=>SNAP.set(x._k,x._s))}
  for(const k in del){const r=await sb.from('registros').delete().eq('kind',k).in('id',del[k]);if(r.error)throw r.error;del[k].forEach(i=>SNAP.delete(k+'|'+i))}
- setStat()}
+ NET=true;setStat();persist()}
 const snapSet=(k,v)=>{SNAP.set(k,v);LOGSNAP.set(k,v)},snapDel=k=>{SNAP.delete(k);LOGSNAP.delete(k)};
 function applyRow(k,id,data,del){
  const key=k+'|'+id;
@@ -159,17 +228,11 @@ function applyRow(k,id,data,del){
  if(k==='open'){if(del){delete S.open[id];snapDel(key)}else{S.open[id]=data.v;snapSet(key,st(data))}return}
  const a=S[k];if(!a)return;const i=a.findIndex(x=>x.id===id);
  if(del){if(i>=0)a.splice(i,1);snapDel(key)}else{if(i>=0)a[i]=data;else a.push(data);snapSet(key,st(data))}}
-async function loadAll(){
- let all=[],from=0;
- for(;;){const r=await sb.from('registros').select('kind,id,data').range(from,from+999);if(r.error)throw r.error;all=all.concat(r.data);if(r.data.length<1000)break;from+=1000}
- S={prods:[],clients:[],docs:[],pays:[],ots:[],infs:[],evts:[],compras:[],log:[],ajustes:[],cash:[],open:{},cfg:S.cfg};SNAP=new Map();
- all.forEach(r=>applyRow(r.kind,r.id,r.data,false));LOGSNAP=new Map(SNAP);
- return all.some(r=>r.kind==='cfg')}
 function onRT(p){
- const del=p.eventType==='DELETE',o=del?p.old:p.new,key=o.kind+'|'+o.id;
+ const del=p.eventType==='DELETE',o=del?p.old:p.new,key=o.kind+'|'+o.id,lr=localData(o.kind,o.id);
+ if(lr!==undefined&&st(lr)!==SNAP.get(key))return;
  if(del)applyRow(o.kind,o.id,null,true);else{if(SNAP.get(key)===st(o.data))return;applyRow(o.kind,o.id,o.data,false)}
- if($('#modal').style.display==='flex')dirty=true;else render()}
-async function nextNum(k){const r=await sb.rpc('next_num',{k});if(r.error){alert('No se pudo numerar el comprobante: '+r.error.message);throw r.error}return r.data}
+ persist();if($('#modal').style.display==='flex')dirty=true;else render()}
 const rnd=n=>Math.round(n*100)/100;
 function localDate(){const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')}
 const nowTs=()=>new Date().toISOString();
@@ -239,7 +302,7 @@ function render(){
  if(!canTab(tab))tab=isMobile()?'home':firstTab();
  $('#name').textContent=S.cfg.name;fsStat();
  document.querySelectorAll('nav button').forEach(b=>{const on=b.dataset.t===tab;b.classList.toggle('on',on);if(on)$('#mnu').textContent=b.dataset.t==='home'?'':b.textContent.replace('🏠 ','')});
- $('#main').innerHTML=bkBanner()+{docs:vDocs,prods:vProds,cli:vCli,acc:vAcc,rep:vRep,caja:vCaja,ot:vOt,cal:vCal,home:vHome,compras:vCompras}[tab]();mobileLabels();applySort();applyQ();fitWraps();applyPerms();
+ $('#main').innerHTML=offBanner()+bkBanner()+{docs:vDocs,prods:vProds,cli:vCli,acc:vAcc,rep:vRep,caja:vCaja,ot:vOt,cal:vCal,home:vHome,compras:vCompras}[tab]();mobileLabels();applySort();applyQ();fitWraps();applyPerms();
 }
 $('#name').onclick=()=>{const n=prompt('Nombre del negocio:',S.cfg.name);if(n){S.cfg.name=n;save();render()}};
 
@@ -260,7 +323,8 @@ function drawForm(){
 function itSel(i,pid){const p=S.prods.find(p=>p.id===pid);F.items[i].pid=pid;if(p)F.items[i].price=price(p,F.cid);drawForm()}
 function itSet(i,k,v){F.items[i][k]=+v||0;drawForm()}
 function itDel(i){F.items.splice(i,1);if(!F.items.length)F.items.push({pid:'',qty:1,price:0});drawForm()}
-async function saveDoc(){
+async function saveDoc(...a){if(!lk('saveDoc'))return;try{return await saveDoc_(...a)}catch(e){if(e&&e.noNum)return;throw e}finally{ul('saveDoc')}}
+async function saveDoc_(){
  const items=F.items.filter(i=>i.pid&&i.qty>0).map(i=>({pid:i.pid,name:i.label||S.prods.find(p=>p.id===i.pid).name,qty:+i.qty,price:+i.price,cost:S.prods.find(p=>p.id===i.pid).cost,svc:S.prods.find(p=>p.id===i.pid).tipo==='servicio'}));
  if(!items.length)return alert('Agregá al menos un producto.');
  if(F.type==='D'&&F.dest==='Cuenta corriente'&&!F.cid)return alert('Para acreditar en cuenta corriente elegí un cliente.');
@@ -274,6 +338,8 @@ async function saveDoc(){
  if(F.date>today()&&!confirm('La fecha ('+F.date+') es posterior a hoy. ¿Continuar igual?'))return;
  const sd=F.src&&S.docs.find(x=>x.id===F.src);
  if(sd&&F.date<sd.date&&!confirm('La venta tiene fecha anterior al presupuesto original ('+sd.date+'). ¿Continuar igual?'))return;
+if(F.src){const rr=await fresh('docs',F.src);if(rr&&rr.status==='Convertido')return alert('Este comprobante ya fue convertido por otra persona. Actualizá la lista.')}
+ if(F.type==='V'&&F.otId){const ro=await fresh('ots',F.otId);if(ro&&ro.ventaId)return alert('Esta orden ya fue facturada por otra persona. Actualizá la lista.')}
  const NUM=await nextNum(F.type),prior=F.type==='V'&&F.otId?otPaid(F.otId):0;
  const sub=items.reduce((a,i)=>a+i.qty*i.price,0),T=ivaCalc(sub,F.disc,F.sur,F.iva),total=T.total,d={id:uid(),ts:nowTs(),type:F.type,num:NUM,date:F.date,cid:F.cid,items,sub,disc:F.disc,sur:F.sur,iva:F.iva,base:T.base,ivaAmt:T.iva,total,pm:F.type==='V'?F.pm:(F.type==='R'?'Cuenta corriente':(F.type==='D'?F.dest:'')),dest:F.type==='D'?F.dest:undefined,restock:F.type==='D'?F.restock:undefined,ref:F.type==='D'?F.ref:undefined,otId:F.type==='V'&&F.otId?F.otId:undefined,note:F.note,status:'Abierto'};
  S.docs.push(d);
@@ -295,9 +361,11 @@ function rvForm(id){
  const r=S.docs.find(x=>x.id===id);
  modal(`<h3>Cobrar y pasar ${num(r)} a venta</h3><p class="mu">Cliente: <b>${esc(cname(r.cid))}</b> · Total del remito: <b>${money(r.total)}</b>.<br>El stock no se modifica: ya se descontó al emitir el remito. El cobro se resta de la cuenta corriente del cliente.</p><div class="g c3"><label>Cobro recibido ahora ($)<input id="rv_amt" type="number" step="any" min="0" value="${r.total}"></label><label>Forma de pago<select id="rv_pm">${PAYM.map(x=>`<option>${x}</option>`).join('')}</select></label><label>Fecha<input id="rv_date" type="date" value="${today()}"></label></div><p class="mu">Si el cliente ya pagó este remito antes desde su cuenta corriente (Registrar pago), poné 0 para no descontarlo dos veces. Si paga solo una parte, el resto queda pendiente en su cuenta.</p><div class="bar"><button onclick="closeM()">Cancelar</button><button class="pr" onclick="rvSave('${id}')">Confirmar</button></div>`);
 }
-async function rvSave(id){
+async function rvSave(...a){if(!lk('rvSave'))return;try{return await rvSave_(...a)}catch(e){if(e&&e.noNum)return;throw e}finally{ul('rvSave')}}
+async function rvSave_(id){
  const r=S.docs.find(x=>x.id===id),a=+val('rv_amt')||0,date=val('rv_date')||today();
  if(!r||r.status==='Convertido')return alert('Este remito ya fue pasado a venta.');
+ const rr=await fresh('docs',id);if(rr&&rr.status==='Convertido'){applyRow('docs',id,rr,false);return alert('Este remito ya fue pasado a venta por otra persona.')}
  if(a<0||a>r.total+0.005)return alert('El cobro tiene que estar entre 0 y el total del remito ('+money(r.total)+').');
  if(date>today()&&!confirm('La fecha ('+date+') es posterior a hoy. ¿Continuar igual?'))return;
  if(date<r.date&&!confirm('La venta tiene fecha anterior al remito ('+r.date+'). ¿Continuar igual?'))return;
@@ -409,7 +477,8 @@ function vAcc(){
 function payForm(){
  modal(`<h3>Registrar pago de ${esc(cname(selC))}</h3><p class="mu">Saldo actual: ${money(bal(selC))}</p><div class="g c2"><label>Monto<input id="f_amt" type="number" step="any"></label><label>Fecha<input id="f_date" type="date" value="${today()}"></label><label>Forma de pago<select id="f_pm">${PAYM.map(x=>`<option>${x}</option>`).join('')}</select></label><label>Nota<input id="f_note" placeholder="Opcional"></label></div><div class="bar"><button onclick="closeM()">Cancelar</button><button class="pr" onclick="savePay()">Guardar</button></div>`);
 }
-async function savePay(){
+async function savePay(...a){if(!lk('savePay'))return;try{return await savePay_(...a)}catch(e){if(e&&e.noNum)return;throw e}finally{ul('savePay')}}
+async function savePay_(){
  const a=+val('f_amt');if(!(a>0))return alert('Ingresá un monto mayor a cero.');
  const np={id:uid(),ts:nowTs(),cid:selC,date:val('f_date'),amt:a,pm:val('f_pm'),note:val('f_note')||'Pago a cuenta'};S.pays.push(np);np.rnum=await nextNum('RC');save();closeM();render();recView(np.id);
 }
@@ -612,7 +681,8 @@ function infCli(){const c=S.clients.find(x=>x.id===val('i_cid'));if(c)$('#i_name
 function infFromOT(id){
  const o=S.ots.find(x=>x.id===id),eq=[o.tipo,o.marca,o.modelo].filter(Boolean).join(' ');
  infForm('',{date:today(),cid:o.cid,name:o.name,caso:'Reparación de '+eq+' ('+otNum(o)+')',fallo:o.falla||'',sol:o.diag||'',obs:'',otId:o.id})}
-async function saveInf(id){
+async function saveInf(...a){if(!lk('saveInf'))return;try{return await saveInf_(...a)}catch(e){if(e&&e.noNum)return;throw e}finally{ul('saveInf')}}
+async function saveInf_(id){
  const g=k=>val('i_'+k).trim();
  if(!g('name'))return alert('Ingresá el nombre del cliente.');
  if(!g('caso'))return alert('Escribí una descripción breve del caso.');
@@ -644,7 +714,8 @@ function numALetras(n){
  const t=x=>x<1000000?m(x):(Math.floor(x/1000000)===1?'un millón':ap(m(Math.floor(x/1000000)))+' millones')+(x%1000000?' '+m(x%1000000):'');
  const e=Math.floor(Math.round(n*100)/100),c=Math.round((n-e)*100);
  return (e===0?'cero':ap(t(e)))+(e>0&&e%1000000===0?' de':'')+(e===1?' peso':' pesos')+(c?' con '+String(c).padStart(2,'0')+'/100':'')}
-async function payReceipt(pid){const p=S.pays.find(x=>x.id===pid);if(!p)return;if(!p.rnum){p.rnum=await nextNum('RC');save()}recView(pid)}
+async function payReceipt(...a){if(!lk('payReceipt'))return;try{return await payReceipt_(...a)}catch(e){if(e&&e.noNum)return;throw e}finally{ul('payReceipt')}}
+async function payReceipt_(pid){const p=S.pays.find(x=>x.id===pid);if(!p)return;if(!p.rnum){p.rnum=await nextNum('RC');save()}recView(pid)}
 function recView(pid){
  const p=S.pays.find(x=>x.id===pid),c=S.clients.find(x=>x.id===p.cid);
  modal(`${bizHead()}<p><b>RECIBO RC-${String(p.rnum).padStart(4,'0')}</b> · ${p.date}<br><small class="mu">Documento interno. No válido como factura.</small></p><p>Recibimos de <b>${esc(cname(p.cid))}</b>${c&&c.code?' · Cód. '+esc(c.code):''}${c&&c.doc?' · DNI/CUIT: '+esc(c.doc):''} la suma de <b>${money(p.amt)}</b> (<i>${numALetras(p.amt)}</i>), en concepto de: ${esc(p.note||'Pago a cuenta')}.</p><p>Forma de pago: <b>${esc(p.pm||'Efectivo')}</b></p>${p.cid?`<p>Saldo de la cuenta corriente a la fecha de impresión: <b>${money(bal(p.cid))}</b>${bal(p.cid)<0?' (a favor del cliente)':''}</p>`:''}<p class="mu">${esc(S.cfg.foot||'')}</p><div style="display:flex;justify-content:space-between;margin-top:40px;gap:20px"><div style="flex:1;border-top:1px solid var(--tx);text-align:center;padding-top:4px"><small>Firma y aclaración de quien recibe el pago</small></div></div><div class="bar noprint" style="margin-top:14px"><button onclick="closeM()">Cerrar</button><button onclick="waRec('${pid}')">📲 WhatsApp</button><button class="pr" onclick="window.print()">Imprimir / PDF</button></div>`);
@@ -675,7 +746,8 @@ function drawPF(){
  const rows=PF.items.map((it,i)=>`<tr><td><select onchange="pfSel(${i},this.value)"><option value="">— Producto —</option>${sortedProdsByName().filter(p=>p.tipo!=='servicio').map(p=>`<option value="${p.id}" ${p.id===it.pid?'selected':''}>${esc(p.name)} (stock ${p.stock})</option>`).join('')}</select></td><td><input type="number" min="1" value="${it.qty}" style="width:64px" onchange="pfSet(${i},'qty',this.value)"></td><td><input type="number" min="0" step="any" value="${it.uc}" style="width:100px" onchange="pfSet(${i},'uc',this.value)"></td><td class="r">${usd?'US$ '+rnd(it.qty*it.uc):money(it.qty*it.uc)}</td><td><button class="x" onclick="pfDel(${i})">×</button></td></tr>`).join('');
  modal(`<h3>Nueva compra / ingreso de mercadería</h3><div class="g c3"><label>Proveedor${selList('sup',PF.prov)}</label><label>Fecha<input id="pf_date" type="date" value="${PF.date}"></label><label>N° de comprobante del proveedor<input id="pf_ref" value="${esc(PF.ref)}"></label></div><div class="g c3"><label>Moneda de la compra<select onchange="pfSync();PF.cur=this.value;if(PF.cur==='USD'&&!PF.fx)PF.fx=S.cfg.fx||'';drawPF()"><option value="ARS" ${usd?'':'selected'}>Pesos</option><option value="USD" ${usd?'selected':''}>Dólares (USD)</option></select></label>${usd?`<label>Cotización (1 USD = $)<input id="pf_fx" type="number" step="any" value="${PF.fx}" onchange="pfSync();drawPF()"></label>`:''}<label>Pago<select onchange="PF.pm=this.value"><option value="A pagar" ${PF.pm==='A pagar'?'selected':''}>A pagar (queda en la cuenta del proveedor)</option>${PAYM.map(x=>`<option ${PF.pm===x?'selected':''}>${x}</option>`).join('')}</select></label></div><div class="wrap"><table class="items cost"><tr><th>Producto<th>Cant.<th>Costo unit.<th class="r">Subtotal<th></tr>${rows}</table></div><div class="bar" style="margin-top:10px;justify-content:space-between"><button onclick="pfSync();PF.items.push({pid:'',qty:1,uc:0});drawPF()">+ Agregar línea</button><div class="r">${usd?`<small class="mu">US$ ${rnd(sub)} × ${fx||'?'}</small><br>`:''}<b style="font-size:18px">Total: ${money(tot)}</b></div></div><div class="g c1" style="margin-top:8px"><label style="flex-direction:row;align-items:center;gap:6px;color:var(--tx);font-size:13px"><input type="checkbox" ${PF.updCost?'checked':''} onchange="PF.updCost=this.checked" style="width:auto">Actualizar el costo de los productos con esta compra</label><label style="flex-direction:row;align-items:center;gap:6px;color:var(--tx);font-size:13px"><input type="checkbox" ${PF.updPrice?'checked':''} onchange="PF.updPrice=this.checked" style="width:auto">Recalcular los precios de venta según el margen de cada producto</label><label>Observaciones<textarea id="pf_note" rows="2">${esc(PF.note)}</textarea></label></div><div class="bar"><button onclick="PF=null;closeM()">Cancelar</button><button class="pr" onclick="pfSave()">Guardar compra</button></div>`,'wide');
 }
-async function pfSave(){
+async function pfSave(...a){if(!lk('pfSave'))return;try{return await pfSave_(...a)}catch(e){if(e&&e.noNum)return;throw e}finally{ul('pfSave')}}
+async function pfSave_(){
  pfSync();const P=PF,usd=P.cur==='USD',fx=usd?+P.fx:1;
  const items=P.items.filter(i=>i.pid&&i.qty>0).map(i=>({pid:i.pid,name:S.prods.find(p=>p.id===i.pid).name,qty:+i.qty,uc:+i.uc}));
  if(!P.prov)return alert('Elegí el proveedor (o agregalo con el botón +).');
@@ -987,7 +1059,8 @@ function otForm(id){
  modal(`<h3>${id?'Editar':'Nueva'} orden de trabajo</h3><div class="sec">Cliente</div><div class="g c3"><label>Cliente registrado<select id="o_cid" onchange="otCli()"><option value="">— Cliente nuevo / no registrado —</option>${sortedClients().map(c=>`<option value="${c.id}" ${c.id===o.cid?'selected':''}>${esc(c.name)} · ${esc(c.code||'')}</option>`).join('')}</select></label>${f('name','Nombre y apellido')}${f('phone','Teléfono')}</div><div class="sec">Equipo</div><div class="g c3"><label>Tipo<select id="o_tipo">${OTT.map(x=>`<option ${x===o.tipo?'selected':''}>${x}</option>`).join('')}</select></label>${f('marca','Marca')}${f('modelo','Modelo')}${f('serie','N° de serie / IMEI')}${f('acc','Accesorios que deja')}${f('clave','Clave o patrón (opcional)')}</div><div class="sec">Falla y estado</div><div class="g c2"><label>Falla informada<textarea id="o_falla" rows="3">${esc(o.falla)}</textarea></label><label>Estado físico al recibir<textarea id="o_fisico" rows="3">${esc(o.fisico)}</textarea></label></div><div class="sec">Presupuesto y fechas</div><div class="g c3">${f('est','Presupuesto estimado ($)','type="number" step="any"')}${id?'':`<label>Seña ($)<input id="o_sena" type="number" step="any"></label><label>Forma de pago de la seña<select id="o_spm">${PAYM.map(x=>`<option>${x}</option>`).join('')}</select></label>`}${f('date','Fecha de ingreso','type="date"')}${f('prom','Fecha prometida','type="date"')}</div>${id?'':'<label style="display:flex;flex-direction:row;align-items:center;gap:6px;font-size:13px;color:var(--tx);margin-bottom:6px"><input type="checkbox" id="o_newcli" checked>Guardar como cliente nuevo si no está registrado</label>'}<div class="bar"><button onclick="${id?`openOT('${id}')`:'closeM()'}">Cancelar</button><button class="pr" onclick="saveOT('${id||''}')">Guardar</button></div>`);
 }
 function otCli(){const c=S.clients.find(x=>x.id===val('o_cid'));if(c){$('#o_name').value=c.name;$('#o_phone').value=c.phone||''}}
-async function saveOT(id){
+async function saveOT(...a){if(!lk('saveOT'))return;try{return await saveOT_(...a)}catch(e){if(e&&e.noNum)return;throw e}finally{ul('saveOT')}}
+async function saveOT_(id){
  const g=k=>val('o_'+k).trim();
  if(!g('name'))return alert('Ingresá el nombre del cliente.');
  if(!g('falla'))return alert('Describí la falla informada.');
@@ -1121,7 +1194,7 @@ function saveCfg(){if(!needAdmin())return;
 
 /* ---------- Acceso, respaldo y arranque ---------- */
 function fsStat(){}
-function setStat(t){const e=$('#fs');if(e)e.textContent=t||'☁ Conectado · '+USER+(rolesOn()?' · '+ROLN[role()]:'')}
+function setStat(t){const e=$('#fs');if(!e)return;const off=!NET||navigator.onLine===false;e.textContent=t||(off?'📴 Sin conexión'+(pendingCount()?' · '+pendingCount()+' pendientes':''):'☁ Conectado · '+USER+(rolesOn()?' · '+ROLN[role()]:''))}
 function backup(){if(!needAdmin())return;
  modal(`<h3>Respaldo de datos</h3><p class="mu">Los datos están guardados en la base de datos en la nube y se comparten entre todos los dispositivos. Igual conviene bajar una copia de vez en cuando.</p><div style="display:flex;flex-direction:column;gap:8px"><button onclick="auditData()">Revisar datos (numeración, fechas y clientes repetidos)</button><button class="pr" onclick="exportF()">Exportar copia (descargar archivo)</button>${navigator.canShare?'<button onclick="shareBackup()">Compartir copia (Drive, correo, etc.)</button>':''}<label>Importar copia (reemplaza TODO)<input type="file" accept=".json" onchange="importF(this)"></label></div><div class="bar" style="margin-top:12px"><button onclick="closeM()">Cerrar</button></div>`);
 }
@@ -1147,22 +1220,34 @@ async function login(){
  const r=await sb.auth.signInWithPassword({email:val('l_mail').trim(),password:val('l_pw')});
  if(r.error)return $('#l_err').textContent='No se pudo ingresar: '+r.error.message;
  start(r.data.session)}
-async function logout(){await sb.auth.signOut();location.reload()}
-let STARTED=false,RT=null;
+async function logout(){await idbDel('state');try{localStorage.removeItem('last_user')}catch(e){}try{await sb.auth.signOut()}catch(e){}location.reload()}
+let STARTED=false;
 async function start(s){
  if(STARTED)return;STARTED=true;
- USER=s.user.email;$('#login').style.display='none';setStat('Cargando datos…');
- try{const hasCfg=await Promise.race([loadAll(),new Promise((_,rej)=>setTimeout(()=>rej(new Error('tiempo de espera agotado: revisá tu conexión o si el proyecto de Supabase está pausado')),20000))]);let ch=!hasCfg;S.clients.forEach(c=>{if(!c.code){c.code=newCode();ch=true}});if(ch)save();
+ USER=s.user.email;try{localStorage.setItem('last_user',USER)}catch(e){}
+ $('#login').style.display='none';setStat('Cargando datos…');
+ try{
+  const snap=await idbGet('state');let local=false;
+  if(snap&&snap.user===USER&&snap.S){S=Object.assign(blankS(),snap.S);SNAP=new Map(snap.SNAP||[]);LOGSNAP=new Map(snap.LOGSNAP||snap.SNAP||[]);NB=snap.NB||{};local=true}
+  let hasCfg=local;
+  if(navigator.onLine!==false){
+   try{const rows=await Promise.race([fetchAll(),new Promise((_,rej)=>setTimeout(()=>rej(new Error('tiempo de espera agotado: revisá tu conexión o si el proyecto de Supabase está pausado')),20000))]);mergeRemote(rows);hasCfg=hasCfg||rows.some(r=>r.kind==='cfg');NET=true}
+   catch(e){if(!local)throw e;NET=false}
+  }else{NET=false;if(!local)throw new Error('Necesitás conexión a internet la primera vez que abrís el sistema en este dispositivo.')}
+  let ch=!hasCfg;S.clients.forEach(c=>{if(!c.code){c.code=newCode();ch=true}});
   const dl=new URLSearchParams(location.search).get('tab')==='cal';
   if(isMobile()){history.replaceState({tab:'home'},'');tab='home';if(dl){history.pushState({tab:'cal'},'');tab='cal'}}else if(dl)tab='cal';
   render();if(!DUEON){DUEON=true;setInterval(checkDue,30000)}checkDue();setStat();
-  /* actualización en vivo: si falla, la app sigue funcionando igual */
-  try{if(RT)sb.removeChannel(RT);RT=sb.channel('reg-'+uid()).on('postgres_changes',{event:'*',schema:'public',table:'registros'},onRT).subscribe(status=>{if(status==='SUBSCRIBED')setStat();else if(status==='CHANNEL_ERROR'||status==='TIMED_OUT')setStat('⚠ Sin actualización en vivo (recargá la página)')})}catch(e){setStat('⚠ Sin actualización en vivo (recargá la página)')}
+  if(ch)save();else if(NET)chain=chain.then(push).catch(e=>{if(isNetErr(e)){NET=false;setStat()}});
+  if(NET){ensureRT();reserveNums()}
+  persist();
  }catch(e){STARTED=false;setStat('⚠ No se pudo cargar');showErr('No se pudo cargar los datos: '+(e.message||e))}}
 async function boot(){
- if(!sb){$('#l_err').textContent='Falta configurar la URL y la clave de Supabase en el archivo config.js (o no hay conexión a internet).';return}
- const{data}=await sb.auth.getSession();
- if(data.session)start(data.session);
+ if(!sb){$('#l_err').textContent='Falta configurar la URL y la clave de Supabase en el archivo config.js (o no hay conexión a internet y todavía no se guardó el sistema en este dispositivo).';return}
+ let session=null;try{const r=await sb.auth.getSession();session=r.data&&r.data.session}catch(e){}
+ if(session)start(session);
+ else{let lu=null;try{lu=localStorage.getItem('last_user')}catch(e){}
+  if(lu&&navigator.onLine===false){const snap=await idbGet('state');if(snap&&snap.user===lu)start({user:{email:lu}})}}
  sb.auth.onAuthStateChange((e)=>{if(e==='SIGNED_OUT')$('#login').style.display='flex'})}
 function mobileLabels(){document.querySelectorAll('#main table').forEach(t=>{const r0=t.rows[0];if(!r0||!r0.querySelector('th'))return;const hs=[...r0.cells].map(c=>c.textContent);r0.classList.add('hd');[...t.rows].slice(1).forEach(r=>[...r.cells].forEach((c,i)=>c.dataset.l=hs[i]||''))})}
 let IP=null;
