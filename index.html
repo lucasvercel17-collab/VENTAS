@@ -32,6 +32,7 @@ label{display:flex;flex-direction:column;gap:3px;font-size:12px;color:var(--mu)}
 .g input,.g select,.g textarea{width:100%;box-sizing:border-box}
 .g input:not([type=checkbox]):not([type=file]),.g select{height:38px}
 textarea{box-sizing:border-box}
+@media screen and (min-width:701px){main .home{grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;max-width:900px;margin:22px auto 10px}main .tile{min-height:150px;font-size:16px}main .tile .ti{font-size:52px}main .tile:hover{border-color:var(--pr)}}
 .dd{position:relative;display:inline-block}
 .ddm{display:none;position:absolute;right:0;top:calc(100% + 4px);min-width:300px;background:var(--card);border:1px solid var(--bd);border-radius:10px;box-shadow:0 8px 20px rgba(0,0,0,.2);padding:6px;z-index:8}
 .ddm.open{display:block}
@@ -40,7 +41,6 @@ textarea{box-sizing:border-box}
 .ddm button{display:block;width:100%;text-align:left;border:0;background:none;padding:10px 12px;border-radius:8px;font-weight:600}
 .ddm button:hover{background:var(--bg)}
 .ddm small{display:block;color:var(--mu);font-weight:400;font-size:12px;margin-top:2px;white-space:normal}
-nav button[data-t=home]{display:none}
 .home{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;padding-top:6px}
 .tile{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;min-height:124px;border-radius:16px;font-size:15px;font-weight:600;padding:14px 8px;background:var(--card);border:1px solid var(--bd)}
 .tile .ti{font-size:42px;line-height:1}.tile .tn{text-align:center}
@@ -276,12 +276,12 @@ let tab='docs',selC='',F;
 function go(t){
  if(!canTab(t)){alert('No tenés permiso para entrar a este módulo.');return}
  selC='';$('nav').classList.remove('open');
- if(isMobile()){
+ {
   const cur=(history.state&&history.state.tab)||'home';
   if(t==='home'){if(cur!=='home'){history.back();return}tab='home'}
   else if(cur==='home'){history.pushState({tab:t},'');tab=t}
   else{history.replaceState({tab:t},'');tab=t}
- }else tab=t;
+ }
  render()}
 function toggleMenu(){$('nav').classList.toggle('open')}
 document.addEventListener('click',e=>{if(!e.target.closest('nav,#mnu'))$('nav').classList.remove('open')});
@@ -289,17 +289,15 @@ const isMobile=()=>!!(window.matchMedia&&matchMedia('(max-width:700px)').matches
 let MODALH=false,CLT=null;
 function modal(h,c){$('#modal').innerHTML='<div class="box'+(c?' '+c:'')+'">'+h+'</div>';$('#modal').style.display='flex';applyPerms();
  if(CLT){clearTimeout(CLT);CLT=null}
- if(isMobile()&&!MODALH){history.pushState({tab:tab,modal:1},'');MODALH=true}}
+ if(!MODALH){history.pushState({tab:tab,modal:1},'');MODALH=true}}
 function hideModal(){$('#modal').style.display='none';if(dirty){dirty=false;render()}}
 function closeM(){hideModal();if(MODALH&&!CLT)CLT=setTimeout(()=>{CLT=null;if(MODALH&&$('#modal').style.display!=='flex'){MODALH=false;history.back()}},0)}
 window.addEventListener('popstate',e=>{
  if(MODALH){MODALH=false;hideModal();return}
- if(!isMobile())return;
  const t=(e.state&&e.state.tab)||'home';
  if(t!==tab){tab=t;selC='';render()}});
 function render(){
- if(tab==='home'&&!isMobile())tab='docs';
- if(!canTab(tab))tab=isMobile()?'home':firstTab();
+ if(!canTab(tab))tab='home';
  $('#name').textContent=S.cfg.name;fsStat();
  document.querySelectorAll('nav button').forEach(b=>{const on=b.dataset.t===tab;b.classList.toggle('on',on);if(on)$('#mnu').textContent=b.dataset.t==='home'?'':b.textContent.replace('🏠 ','')});
  $('#main').innerHTML=offBanner()+bkBanner()+{docs:vDocs,prods:vProds,cli:vCli,acc:vAcc,rep:vRep,caja:vCaja,ot:vOt,cal:vCal,home:vHome,compras:vCompras}[tab]();mobileLabels();applySort();applyQ();fitWraps();applyPerms();
@@ -1236,7 +1234,7 @@ async function start(s){
   }else{NET=false;if(!local)throw new Error('Necesitás conexión a internet la primera vez que abrís el sistema en este dispositivo.')}
   let ch=!hasCfg;S.clients.forEach(c=>{if(!c.code){c.code=newCode();ch=true}});
   const dl=new URLSearchParams(location.search).get('tab')==='cal';
-  if(isMobile()){history.replaceState({tab:'home'},'');tab='home';if(dl){history.pushState({tab:'cal'},'');tab='cal'}}else if(dl)tab='cal';
+  history.replaceState({tab:'home'},'');tab='home';if(dl){history.pushState({tab:'cal'},'');tab='cal'}
   render();if(!DUEON){DUEON=true;setInterval(checkDue,30000)}checkDue();setStat();
   if(ch)save();else if(NET)chain=chain.then(push).catch(e=>{if(isNetErr(e)){NET=false;setStat()}});
   if(NET){ensureRT();reserveNums()}
