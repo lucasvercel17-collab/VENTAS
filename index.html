@@ -11,7 +11,7 @@ body{margin:0;background:var(--bg);color:var(--tx);font:14px/1.4 system-ui,Arial
 #mnu{display:none}
 header{background:var(--card);border-bottom:1px solid var(--bd);padding:10px 14px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 #name{font-weight:700;font-size:17px;cursor:pointer;margin-right:auto}
-nav{display:flex;gap:4px;flex-wrap:wrap}
+nav{display:none!important}
 button{font:inherit;color:var(--tx);background:var(--card);border:1px solid var(--bd);border-radius:6px;padding:6px 10px;cursor:pointer}
 button.on,button.pr{background:var(--pr);border-color:var(--pr);color:#fff}
 button.x{color:var(--bad)}
@@ -67,7 +67,7 @@ textarea{box-sizing:border-box}
 @media screen and (max-width:700px){
 header{position:sticky;top:env(safe-area-inset-top,0px);z-index:5;padding:8px 10px}
 #name{font-size:15px}header>button,header .cfgdd>button{font-size:12px;padding:6px 10px}#fs{display:none}
-header>#mnu{display:inline-block;font-weight:600;font-size:15px;color:var(--mu)}
+header>#mnu{display:none}
 nav,nav.open{display:none!important}
 nav{display:none;position:absolute;left:0;right:0;top:100%;z-index:7;background:var(--card);border-bottom:1px solid var(--bd);box-shadow:0 8px 16px rgba(0,0,0,.18);flex-direction:column;flex-wrap:nowrap;gap:4px;padding:8px 10px;max-height:calc(100vh - 80px);overflow-y:auto}
 nav.open{display:flex}
@@ -275,27 +275,29 @@ const val=id=>$('#'+id).value;
 let tab='docs',selC='',F;
 function go(t){
  if(!canTab(t)){alert('No tenés permiso para entrar a este módulo.');return}
- selC='';$('nav').classList.remove('open');
+ selC='';fsub='';$('nav').classList.remove('open');
  {
   const cur=(history.state&&history.state.tab)||'home';
   if(t==='home'){if(cur!=='home'){history.back();return}tab='home'}
-  else if(cur==='home'){history.pushState({tab:t},'');tab=t}
-  else{history.replaceState({tab:t},'');tab=t}
+  else if(cur==='home'){history.pushState({tab:t,sub:''},'');tab=t}
+  else{history.replaceState({tab:t,sub:''},'');tab=t}
  }
  render()}
+function goSub(s){history.pushState({tab:tab,sub:s},'');fsub=s;render()}
 function toggleMenu(){$('nav').classList.toggle('open')}
 document.addEventListener('click',e=>{if(!e.target.closest('nav,#mnu'))$('nav').classList.remove('open')});
 const isMobile=()=>!!(window.matchMedia&&matchMedia('(max-width:700px)').matches);
 let MODALH=false,CLT=null;
 function modal(h,c){$('#modal').innerHTML='<div class="box'+(c?' '+c:'')+'">'+h+'</div>';$('#modal').style.display='flex';applyPerms();
  if(CLT){clearTimeout(CLT);CLT=null}
- if(!MODALH){history.pushState({tab:tab,modal:1},'');MODALH=true}}
+ if(!MODALH){history.pushState({tab:tab,sub:fsub,modal:1},'');MODALH=true}}
 function hideModal(){$('#modal').style.display='none';if(dirty){dirty=false;render()}}
-function closeM(){hideModal();if(MODALH&&!CLT)CLT=setTimeout(()=>{CLT=null;if(MODALH&&$('#modal').style.display!=='flex'){MODALH=false;history.back()}},0)}
+function closeM(){hideModal();if(MODALH&&!CLT)CLT=setTimeout(()=>{CLT=null;if(MODALH&&$('#modal').style.display!=='flex'){MODALH=false;IGN=true;history.back()}},0)}
 window.addEventListener('popstate',e=>{
  if(MODALH){MODALH=false;hideModal();return}
- const t=(e.state&&e.state.tab)||'home';
- if(t!==tab){tab=t;selC='';render()}});
+ if(IGN){IGN=false;return}
+ const t=(e.state&&e.state.tab)||'home',s=(e.state&&e.state.sub)||'';
+ if(t!==tab||s!==fsub){tab=t;fsub=s;selC='';render()}});
 function render(){
  if(!canTab(tab))tab='home';
  $('#name').textContent=S.cfg.name;fsStat();
@@ -305,9 +307,32 @@ function render(){
 $('#name').onclick=()=>{const n=prompt('Nombre del negocio:',S.cfg.name);if(n){S.cfg.name=n;save();render()}};
 
 /* ---------- Facturación (comprobantes) ---------- */
-function vDocs(){
- const rows=[...S.docs].sort(docDesc).map(d=>`<tr><td onclick="printDoc('${d.id}')" style="cursor:pointer;color:var(--pr);text-decoration:underline">${num(d)}</td><td>${d.date}</td><td>${esc(cname(d.cid))}</td><td>${d.type==='P'?'Presupuesto'+(d.status==='Convertido'?' (pasado a venta o remito)':''):d.type==='R'?'Remito'+(d.status==='Convertido'?' (pasado a venta)':' · pendiente de cobro'):d.type==='D'?'Devolución · '+(d.dest==='Cuenta corriente'?'crédito en cuenta':'reintegro '+d.dest):'Venta · '+d.pm}</td><td>${d.type==='V'?(d.fiscal?esc(fnum(d.fiscal)):'<span class="mu">Sin facturar</span>'):''}</td><td class="r">${d.type==='D'?'-':''}${money(d.total)}</td><td class="a"><button onclick="printDoc('${d.id}')">Ver / imprimir</button><button onclick="waDoc('${d.id}')">WhatsApp</button>${d.type==='V'?`<button onclick="devFrom('${d.id}')">Devolución</button>`:''}${d.type==='P'&&d.status!=='Convertido'?`<button onclick="convert('${d.id}')">Pasar a venta</button><button onclick="convertR('${d.id}')">Pasar a remito</button>`:''}${d.type==='R'&&d.status!=='Convertido'?`<button onclick="rvForm('${d.id}')">Cobrar y pasar a venta</button>`:''}<button class="x" onclick="delDoc('${d.id}')">Eliminar</button></td></tr>`).join('');
- return `${sbox('Buscar por número, cliente, fecha o tipo...')}<div class="bar"><span class="dd"><button class="pr" onclick="ddToggle(event)">+ Nuevo comprobante ▾</button><div class="ddm" id="ddm"><button onclick="ddPick('P')">📝 Presupuesto<small>Cotización para el cliente, sin mover stock</small></button><button onclick="ddPick('V')">🧾 Venta<small>Descuenta stock y registra el cobro</small></button><button onclick="ddPick('R')">📦 Remito<small>Entrega la mercadería y carga el importe a la cuenta corriente</small></button><button onclick="ddPick('D')">↩️ Devolución<small>Reingresa mercadería y acredita el importe</small></button></div></span></div><div class="wrap"><table><tr><th>Nº<th>Fecha<th>Cliente<th>Tipo<th>Factura fiscal<th class="r">Total<th></tr>${rows||'<tr><td colspan="7" class="mu">Todavía no hay comprobantes.</td></tr>'}</table></div>`;
+let fsub='',IGN=false,DF=null;
+const crumb=t=>`<div class="mu" style="margin:2px 0 12px;font-size:13px">🧾 Facturación${t?' › '+t:''}</div>`;
+const fd=x=>ymd(x.getFullYear(),x.getMonth(),x.getDate());
+function dfInit(){if(!DF){const t=localDate();DF={from:t.slice(0,8)+'01',to:fd(new Date(+t.slice(0,4),+t.slice(5,7),0)),type:'',chip:'mes'}}return DF}
+function dfSet(k){
+ const n=new Date(),y=n.getFullYear(),m=n.getMonth();let a='',b='';
+ if(k==='hoy'){a=b=localDate()}
+ else if(k==='semana'){const s=new Date(n);s.setDate(n.getDate()-((n.getDay()+6)%7));a=fd(s);b=localDate()}
+ else if(k==='mes'){a=ymd(y,m,1);b=fd(new Date(y,m+1,0))}
+ else if(k==='mesant'){a=ymd(y,m-1<0?11:m-1,1);b=fd(new Date(y,m,0));if(m===0)a=ymd(y-1,11,1)}
+ DF.from=a;DF.to=b;DF.chip=k;render()}
+function docsFilt(){dfInit();return [...S.docs].filter(d=>(!DF.from||d.date>=DF.from)&&(!DF.to||d.date<=DF.to)&&(!DF.type||d.type===DF.type)).sort(docDesc)}
+function dfFilters(){
+ dfInit();
+ return `<div class="g c3"><label>Desde<input type="date" value="${DF.from}" onchange="DF.from=this.value;DF.chip='';render()"></label><label>Hasta<input type="date" value="${DF.to}" onchange="DF.to=this.value;DF.chip='';render()"></label><label>Tipo<select onchange="DF.type=this.value;render()">${[['','Todos'],['P','Presupuestos'],['V','Ventas'],['R','Remitos'],['D','Devoluciones']].map(([v,t])=>`<option value="${v}" ${DF.type===v?'selected':''}>${t}</option>`).join('')}</select></label></div><div class="bar" style="justify-content:flex-start">${[['hoy','Hoy'],['semana','Esta semana'],['mes','Este mes'],['mesant','Mes anterior'],['todo','Todo']].map(([k,t])=>`<button class="${DF.chip===k?'on':''}" onclick="dfSet('${k}')">${t}</button>`).join('')}</div>`}
+function dfBar(L){const v=L.filter(d=>d.type==='V').reduce((a,d)=>a+d.total,0);return `<div class="cards"><div>Comprobantes en el período<b>${L.length}</b></div><div>Ventas del período<b>${money(v)}</b></div></div>`}
+function vDocs(){return fsub==='nuevo'?vDocsNew():fsub==='lista'?vDocsList():vDocsMenu()}
+function vDocsMenu(){
+ dfInit();const mes=localDate().slice(0,7),n=S.docs.filter(d=>d.date.slice(0,7)===mes).length;
+ return `${crumb('')}<div class="home" style="grid-template-columns:repeat(2,minmax(0,1fr));max-width:680px"><button class="tile" onclick="goSub('nuevo')"><span class="ti">➕</span><span class="tn">Nuevo comprobante</span><small class="mu" style="font-weight:400;text-align:center">Presupuesto, venta, remito o devolución</small></button><button class="tile" onclick="goSub('lista')"><span class="ti">📋</span><span class="tn">Comprobantes emitidos</span><small class="mu" style="font-weight:400;text-align:center">Buscar y filtrar por fechas</small>${n?`<span class="tb">${n} este mes</span>`:''}</button></div>`}
+function vDocsNew(){
+ const T=[['P','📝','Presupuesto','Cotización para el cliente, sin mover stock'],['V','🧾','Venta','Descuenta stock y registra el cobro'],['R','📦','Remito','Entrega la mercadería y carga el importe a la cuenta corriente'],['D','↩️','Devolución','Reingresa mercadería y acredita el importe']];
+ return `${crumb('Nuevo comprobante')}<div class="home" style="grid-template-columns:repeat(2,minmax(0,1fr));max-width:680px">${T.map(([k,i,n,d])=>`<button class="tile" onclick="docForm('${k}')"><span class="ti">${i}</span><span class="tn">${n}</span><small class="mu" style="font-weight:400;text-align:center">${d}</small></button>`).join('')}</div>`}
+function vDocsList(){
+ const L=docsFilt(),rows=L.map(d=>`<tr><td onclick="printDoc('${d.id}')" style="cursor:pointer;color:var(--pr);text-decoration:underline">${num(d)}</td><td>${d.date}</td><td>${esc(cname(d.cid))}</td><td>${d.type==='P'?'Presupuesto'+(d.status==='Convertido'?' (pasado a venta o remito)':''):d.type==='R'?'Remito'+(d.status==='Convertido'?' (pasado a venta)':' · pendiente de cobro'):d.type==='D'?'Devolución · '+(d.dest==='Cuenta corriente'?'crédito en cuenta':'reintegro '+d.dest):'Venta · '+d.pm}</td><td>${d.type==='V'?(d.fiscal?esc(fnum(d.fiscal)):'<span class="mu">Sin facturar</span>'):''}</td><td class="r">${d.type==='D'?'-':''}${money(d.total)}</td><td class="a"><button onclick="printDoc('${d.id}')">Ver / imprimir</button><button onclick="waDoc('${d.id}')">WhatsApp</button>${d.type==='V'?`<button onclick="devFrom('${d.id}')">Devolución</button>`:''}${d.type==='P'&&d.status!=='Convertido'?`<button onclick="convert('${d.id}')">Pasar a venta</button><button onclick="convertR('${d.id}')">Pasar a remito</button>`:''}${d.type==='R'&&d.status!=='Convertido'?`<button onclick="rvForm('${d.id}')">Cobrar y pasar a venta</button>`:''}<button class="x" onclick="delDoc('${d.id}')">Eliminar</button></td></tr>`).join('');
+ return `${crumb('Comprobantes emitidos')}${dfFilters()}${sbox('Buscar por número, cliente, fecha o tipo...')}${dfBar(L)}<div class="wrap"><table><tr><th>Nº<th>Fecha<th>Cliente<th>Tipo<th>Factura fiscal<th class="r">Total<th></tr>${rows||'<tr><td colspan="7" class="mu">No hay comprobantes en este período con esos filtros.</td></tr>'}</table></div>`;
 }
 function docForm(type,base){
  F={type,cid:base?base.cid:'',date:today(),pm:'Efectivo',iva:base?base.iva||'':(S.cfg.ivaDef||''),note:base?base.note||'':'',disc:base?base.disc||0:0,sur:base?base.sur||0:0,src:base&&type!=='D'?base.id:'',ref:base&&type==='D'?base.id:'',dest:base&&base.cid?'Cuenta corriente':'Efectivo',restock:true,otId:base&&base.otId||'',items:base?base.items.map(i=>({pid:i.pid,qty:i.qty,price:i.price,label:i.label})):[{pid:'',qty:1,price:0}]};
@@ -351,7 +376,7 @@ if(F.src){const rr=await fresh('docs',F.src);if(rr&&rr.status==='Convertido')ret
  }
  if(F.src){const o=S.docs.find(x=>x.id===F.src);if(o)o.status='Convertido'}
  if(F.type==='V'&&F.otId){const o=S.ots.find(x=>x.id===F.otId);if(o){o.ventaId=d.id;otLog(o,'Facturada en '+num(d)+'.');S.pays.forEach(p=>{if(p.docId==='ot:'+F.otId){p.docId=d.id;p.ot=F.otId;p.cid=F.cid}})}}
- save();closeM();tab='docs';render();
+ save();closeM();tab='docs';fsub='lista';render();
 }
 function convert(id){const d=S.docs.find(x=>x.id===id);docForm('V',d)}
 function convertR(id){const d=S.docs.find(x=>x.id===id);docForm('R',d)}
@@ -1234,7 +1259,7 @@ async function start(s){
   }else{NET=false;if(!local)throw new Error('Necesitás conexión a internet la primera vez que abrís el sistema en este dispositivo.')}
   let ch=!hasCfg;S.clients.forEach(c=>{if(!c.code){c.code=newCode();ch=true}});
   const dl=new URLSearchParams(location.search).get('tab')==='cal';
-  history.replaceState({tab:'home'},'');tab='home';if(dl){history.pushState({tab:'cal'},'');tab='cal'}
+  history.replaceState({tab:'home'},'');tab='home';fsub='';if(dl){history.pushState({tab:'cal'},'');tab='cal'}
   render();if(!DUEON){DUEON=true;setInterval(checkDue,30000)}checkDue();setStat();
   if(ch)save();else if(NET)chain=chain.then(push).catch(e=>{if(isNetErr(e)){NET=false;setStat()}});
   if(NET){ensureRT();reserveNums()}
